@@ -568,7 +568,7 @@ export default function Home() {
   const { data: events, mutate: mutateEvents } = useSWR(`${API_BASE}/events`, fetcher)
   const { data: eventTypes, mutate: mutateEventTypes } = useSWR(authReady ? `${API_BASE}/event-types` : null, fetcher)
   const { data: users, mutate: mutateUsers } = useSWR(authReady && isPrincipal ? `${API_BASE}/users` : null, fetcher)
-  const { data: teachers } = useSWR(canAddEvents ? `${API_BASE}/teachers` : null, fetcher)
+  const { data: teachers, mutate: mutateTeachers } = useSWR(canAddEvents ? `${API_BASE}/teachers` : null, fetcher)
 
   const normalizedEvents = useMemo(() => {
     return (events || [])
@@ -589,18 +589,56 @@ export default function Home() {
   }, [events])
 
   const [typeFilter, setTypeFilter] = useState({ all: true, selectedIds: [] })
+  const [responsibleFilter, setResponsibleFilter] = useState('all')
+
+  const responsibleOptions = useMemo(() => {
+    const values = new Set()
+
+    ;(teachers || []).forEach((teacher) => {
+      if (teacher?.username) {
+        values.add(String(teacher.username).trim())
+      }
+    })
+
+    normalizedEvents.forEach((event) => {
+      const name = String(event.responsible || '').trim()
+      if (name) {
+        values.add(name)
+      }
+    })
+
+    return Array.from(values).sort((left, right) => left.localeCompare(right, 'pl'))
+  }, [normalizedEvents, teachers])
 
   const visibleEvents = useMemo(() => {
-    if (typeFilter.all) {
-      return normalizedEvents
+    const selected = new Set(typeFilter.selectedIds.map(String))
+    const typeFiltered = typeFilter.all || selected.size === 0
+      ? normalizedEvents
+      : normalizedEvents.filter((event) => {
+          const eventTypeId = event.event_type_id == null ? null : String(event.event_type_id)
+          return eventTypeId ? selected.has(eventTypeId) : false
+        })
+
+    if (responsibleFilter === 'all') {
+      return typeFiltered
     }
 
-    const selected = new Set(typeFilter.selectedIds.map(String))
-    return normalizedEvents.filter((event) => {
-      const eventTypeId = event.event_type_id == null ? null : String(event.event_type_id)
-      return eventTypeId ? selected.has(eventTypeId) : false
-    })
-  }, [normalizedEvents, typeFilter.all, typeFilter.selectedIds])
+    if (responsibleFilter === 'unassigned') {
+      return typeFiltered.filter((event) => !String(event.responsible || '').trim())
+    }
+
+    return typeFiltered.filter((event) => String(event.responsible || '').trim() === responsibleFilter)
+  }, [normalizedEvents, responsibleFilter, typeFilter.all, typeFilter.selectedIds])
+
+  useEffect(() => {
+    if (responsibleFilter === 'all' || responsibleFilter === 'unassigned') {
+      return
+    }
+
+    if (!responsibleOptions.includes(responsibleFilter)) {
+      setResponsibleFilter('all')
+    }
+  }, [responsibleFilter, responsibleOptions])
 
   useEffect(() => {
     if (selectedEventId && !visibleEvents.some((event) => String(event.id) === String(selectedEventId))) {
@@ -1234,7 +1272,7 @@ export default function Home() {
     setUserError(null)
 
     try {
-      await fetchJson(`${API_BASE}/users`, {
+      const createdUser = await fetchJson(`${API_BASE}/users`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(userForm),
@@ -1242,6 +1280,9 @@ export default function Home() {
 
       setUserForm(emptyUserForm)
       await mutateUsers()
+      if (createdUser?.role === 'teacher') {
+        await mutateTeachers()
+      }
     } catch (createError) {
       setUserError(createError.message)
     } finally {
@@ -1269,7 +1310,7 @@ export default function Home() {
     setUserError(null)
 
     try {
-      await fetchJson(`${API_BASE}/users/${user.id}`, {
+      const updatedUser = await fetchJson(`${API_BASE}/users/${user.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1277,9 +1318,12 @@ export default function Home() {
 
       setUserDrafts((current) => ({
         ...current,
-        [user.id]: { role: user.role, password: '' },
+        [user.id]: { role: updatedUser.role, password: '' },
       }))
       await mutateUsers()
+      if (user.role !== updatedUser.role && (user.role === 'teacher' || updatedUser.role === 'teacher')) {
+        await mutateTeachers()
+      }
     } catch (saveError) {
       setUserError(saveError.message)
     } finally {
@@ -1293,12 +1337,16 @@ export default function Home() {
 
     try {
       await fetchJson(`${API_BASE}/users/${userId}`, { method: 'DELETE' })
+      const deletedUser = (users || []).find((candidate) => String(candidate.id) === String(userId))
       setUserDrafts((current) => {
         const next = { ...current }
         delete next[userId]
         return next
       })
       await mutateUsers()
+      if (deletedUser?.role === 'teacher') {
+        await mutateTeachers()
+      }
     } catch (deleteError) {
       setUserError(deleteError.message)
     } finally {
@@ -1495,7 +1543,7 @@ export default function Home() {
         return next
       })
       setTypeFilter((current) => ({
-        ...current,
+        all: current.all || (current.selectedIds || []).filter((value) => String(value) !== String(eventTypeId)).length === 0,
         selectedIds: (current.selectedIds || []).filter((value) => String(value) !== String(eventTypeId)),
       }))
       setEventTypeError(null)
@@ -1821,6 +1869,19 @@ export default function Home() {
               })}
             </div>
           ) : null}
+
+          <div className="timeline-filter-grid">
+            <label className="timeline-filter-control">
+              Odpowiedzialny
+              <select value={responsibleFilter} onChange={(event) => setResponsibleFilter(event.target.value)}>
+                <option value="all">Wszyscy odpowiedzialni</option>
+                <option value="unassigned">Nieprzypisane</option>
+                {responsibleOptions.map((username) => (
+                  <option key={username} value={username}>{username}</option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="timeline-list" ref={timelineListRef}>
             <div className="timeline-track">
