@@ -1,0 +1,32 @@
+services:
+  api:
+    build:
+      context: ./schoolCal
+      dockerfile: Dockerfile
+    container_name: calendar-api
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      CORS_ORIGINS: http://localhost:3001
+      DEFAULT_PRINCIPAL_USERNAME: admin
+      DEFAULT_PRINCIPAL_PASSWORD: admin123
+    volumes:
+      - ./schoolCal/data.sqlite:/app/data.sqlite
+      - ./schoolCal/uploads:/app/uploads
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./schoolcal-client
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: http://api:3000
+    container_name: calendar-web
+    ports:
+      - "3001:3001"
+    environment:
+      NEXT_PUBLIC_API_BASE: http://api:3000
+    depends_on:
+      - api
+    restart: unless-stopped
